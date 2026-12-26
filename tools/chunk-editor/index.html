@@ -48,6 +48,7 @@
   <label>关卡 JSON <input id="fileLevel" type="file" accept=".json" multiple></label>
   <label>贴图根目录 <input id="fileTextures" type="file" webkitdirectory multiple></label>
   <button id="btnDemo">加载示例（当前块库）</button>
+  <button id="btn1_1">直接编辑 1-1</button>
   <button id="btnExport">导出 chunks.json</button>
   <span id="hdrStatus"></span>
 </header>
@@ -107,6 +108,8 @@ const S = {
   selected: null,         // {kind:'chunk'|'region', index}
   drag: null,
   textures: null,         // FileList / map of url
+  defs: {},               // editor.json defs
+  spriteSize: ()=>null,
 };
 const $ = id => document.getElementById(id);
 const log = msg => { $('log').textContent += msg + '\n'; $('log').scrollTop = $('log').scrollHeight; };
@@ -206,13 +209,33 @@ function draw() {
   ctx.fillStyle='#0d1015'; ctx.fillRect(0,0,w,H);
   // draw collision cells (ground) as solid blocks
   if (lv) {
+    // full-level backdrop bands (depth 190/200 with size) first
+    for (const b of lv.backdrops||[]) {
+      const p=b.pos||[0,0,0];
+      if (!b.size || (p[2]!==190 && p[2]!==200)) continue;
+      const bx=Math.max(0,p[0]), by=Math.max(0,p[1]);
+      const bw=Math.min(w,p[0]+b.size[0])-bx, bh=Math.min(H,p[1]+b.size[1])-by;
+      if (bw<=0||bh<=0) continue;
+      ctx.fillStyle = p[2]===190 ? 'rgba(70,96,130,.25)' : 'rgba(59,123,163,.18)';
+      ctx.fillRect(bx,by,bw,bh);
+    }
+    // tiles (depth < 100) using editor.json sprite dimensions when available
+    for (const b of lv.backdrops||[]) {
+      const p=b.pos||[0,0,0];
+      if (p[2]>=100) continue;
+      const dim = S.defs[b.def]?.sprite ? S.spriteSize(S.defs[b.def].sprite) : null;
+      const bw=b.size?b.size[0]:(dim?dim[0]:32), bh=b.size?b.size[1]:(dim?dim[1]:32);
+      if (p[0]+bw<=0||p[0]>=w||p[1]+bh<=0||p[1]>=H) continue;
+      ctx.fillStyle = (p[2]===20) ? '#6da86b' : '#5b6f8a';
+      ctx.fillRect(p[0],p[1],bw,bh);
+    }
     for (const c of lv.collisions||[]) {
       const [px,py]=c.pos,[cw,ch]=c.cell_size;
       for (const [cx,cy,f] of c.cells||[]) {
         if (!f) continue;
         const x=px+cx*cw, y=py+cy*ch;
         if (x>w||y>H||x+cw<0||y+ch<0) continue;
-        ctx.fillStyle = (f&128)?'#8c3b3b':'#3d4b3d';
+        ctx.fillStyle = (f&128)?'rgba(224,82,99,.65)':'rgba(160,200,130,.30)';
         ctx.fillRect(x,y,cw,ch);
       }
     }
@@ -449,7 +472,38 @@ $('fileChunks').onchange=async e=>{
   } else selectSource(S.currentSource);
   log('载入块库 '+f.name+' ('+S.library.chunks.length+' 块)');
 };
-$('fileTextures').onchange=async e=>{ S.textures=e.target.files; log('贴图目录已关联 ('+e.target.files.length+' 个文件)'); };
+$('btn1_1').onclick=async()=>{
+  try {
+    const root='../../../assets/data/MarioForever/';
+    const [lvRes,chRes,defRes]=await Promise.all([fetch(root+'levels/1_1.json'),fetch('chunks.json'),fetch(root+'editor.json')]);
+    if(!lvRes.ok||!chRes.ok) throw new Error('HTTP '+lvRes.status+'/'+chRes.status);
+    const lv=await lvRes.json(), lib=await chRes.json();
+    if(defRes.ok) S.defs=(await defRes.json()).defs||{};
+    S.library=lib;
+    const key='MarioForever/levels/1_1.json';
+    S.levels.set(key,lv); S.excluded.set(key,'');
+    $('hdrStatus').textContent='块库: '+lib.chunks.length+' 块 | 1-1 已载入';
+    selectSource(key);
+    log('已直接打开 1-1：'+S.chunks.length+' 个块，宽 '+lv.size[0]+'px，高 480px');
+  } catch(err) {
+    log('直接打开 1-1 失败（请通过本地静态服务器打开，或手动选择文件）：'+err.message);
+  }
+};
+$('fileTextures').onchange=async e=>{
+  S.textures=e.target.files;
+  const probe=[];
+  for (const f of e.target.files) if (/\.png$/i.test(f.name)) probe.push(f);
+  const sizes=await Promise.all(probe.map(f=>new Promise(res=>{
+    const img=new Image(); img.onload=()=>res([f.name,img.width,img.height]); img.onerror=()=>res(null); img.src=URL.createObjectURL(f);
+  })));
+  const map=new Map(sizes.filter(Boolean).map(([n,w,h])=>[n.replace(/\.png$/i,''),[w,h]]));
+  S.spriteSize=sprite=>map.get(sprite)||null;
+  log('贴图目录已关联 ('+e.target.files.length+' 个文件，测得 '+map.size+' 张 PNG 尺寸)'); draw();
+};
+if (S.defs && Object.keys(S.defs).length) {
+  // Async
+  void 0;
+}
 $('btnDemo').onclick=async()=>{
   const res=await fetch('chunks.json');
   if(!res.ok){log('无法读取 chunks.json，请手动选择块库文件');return;}

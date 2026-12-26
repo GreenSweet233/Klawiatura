@@ -1,0 +1,476 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Klawiatura 随机地形块编辑器</title>
+<style>
+  :root { color-scheme: dark; --bg:#14171c; --panel:#1d222a; --line:#313844; --accent:#f2c14e; --red:#e05263; --green:#54c98a; --text:#e6e9ef; --dim:#98a1af; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:13px/1.5 system-ui, sans-serif; background:var(--bg); color:var(--text); height:100vh; display:flex; flex-direction:column; }
+  header { display:flex; align-items:center; gap:10px; padding:8px 12px; background:#101318; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  header h1 { font-size:15px; margin:0 8px 0 0; color:var(--accent); }
+  button, select, input { background:#252b35; color:var(--text); border:1px solid var(--line); border-radius:4px; padding:4px 8px; font:inherit; }
+  button { cursor:pointer; }
+  button:hover { border-color:var(--accent); }
+  label { color:var(--dim); display:inline-flex; align-items:center; gap:4px; }
+  input[type=number] { width:70px; }
+  input[type=text] { width:180px; }
+  #workspace { flex:1; display:flex; min-height:0; }
+  #sidebar { width:300px; background:var(--panel); border-right:1px solid var(--line); display:flex; flex-direction:column; min-height:0; }
+  #sidebar h2 { font-size:13px; margin:0; padding:8px 10px; border-bottom:1px solid var(--line); color:var(--accent); }
+  #sourceList { flex:1; overflow:auto; padding:6px; }
+  .src { padding:4px 6px; border-radius:4px; cursor:pointer; display:flex; justify-content:space-between; gap:6px; align-items:center; }
+  .src:hover { background:#2a313d; }
+  .src.active { background:#354054; color:#fff; }
+  .src.excluded { opacity:.45; text-decoration:line-through; }
+  .src .badge { font-size:10px; color:var(--red); }
+  #main { flex:1; display:flex; flex-direction:column; min-width:0; }
+  #toolbar { padding:6px 10px; background:var(--panel); border-bottom:1px solid var(--line); display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+  #chipStatus { color:var(--dim); font-size:12px; }
+  #scrollWrap { flex:1; overflow:auto; position:relative; }
+  #stage { position:relative; margin:16px; box-shadow:0 0 0 1px var(--line); user-select:none; }
+  #stage canvas { display:block; }
+  #inspector { width:290px; background:var(--panel); border-left:1px solid var(--line); padding:10px; overflow:auto; }
+  #inspector h2 { font-size:13px; margin:0 0 8px; color:var(--accent); }
+  .row { display:flex; align-items:center; gap:6px; margin-bottom:6px; }
+  .row label { width:110px; flex:none; }
+  .hint { color:var(--dim); font-size:11px; margin:8px 0; }
+  .actions { display:flex; gap:6px; flex-wrap:wrap; margin-top:8px; }
+  #log { height:90px; overflow:auto; font:11px/1.4 monospace; background:#101318; border-top:1px solid var(--line); padding:6px 10px; color:var(--dim); white-space:pre-wrap; }
+  .swatch { display:inline-block; width:10px; height:10px; margin-right:4px; vertical-align:middle; border:1px solid #000; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Klawiatura 随机地形块编辑器</h1>
+  <label>块库 <input id="fileChunks" type="file" accept=".json"></label>
+  <label>关卡 JSON <input id="fileLevel" type="file" accept=".json" multiple></label>
+  <label>贴图根目录 <input id="fileTextures" type="file" webkitdirectory multiple></label>
+  <button id="btnDemo">加载示例（当前块库）</button>
+  <button id="btnExport">导出 chunks.json</button>
+  <span id="hdrStatus"></span>
+</header>
+<div id="workspace">
+  <aside id="sidebar">
+    <h2>源关卡 / 排除状态</h2>
+    <div id="sourceList"></div>
+  </aside>
+  <div id="main">
+    <div id="toolbar">
+      <label>工具
+        <select id="tool">
+          <option value="chunk">画地形块矩形（H=480 固定）</option>
+          <option value="exclude">画排除区矩形</option>
+          <option value="select">选择 / 拖动</option>
+        </select>
+      </label>
+      <label>块宽 <input id="chunkW" type="number" value="640" min="32" step="32"></label>
+      <label>缩放 <input id="zoom" type="number" value="1" min="0.25" max="2" step="0.25"></label>
+      <button id="btnAuto">自动等分 640px</button>
+      <button id="btnClear">清空本关块</button>
+      <button id="btnSim">种子预览</button>
+      <span id="chipStatus"></span>
+    </div>
+    <div id="scrollWrap"><div id="stage"><canvas id="cv"></canvas></div></div>
+    <div id="log"></div>
+  </div>
+  <aside id="inspector">
+    <h2>选中矩形参数</h2>
+    <div id="inspectorBody"><p class="hint">在画布上点击或绘制一个地形块。</p></div>
+    <div class="hint">
+      <span class="swatch" style="background:rgba(84,201,138,.35)"></span>地形块 &nbsp;
+      <span class="swatch" style="background:rgba(224,82,99,.35)"></span>排除区 &nbsp;
+      <span class="swatch" style="background:rgba(242,193,78,.35)"></span>extra 余裕
+    </div>
+    <div class="actions">
+      <button id="btnToggleAllowed">允许/禁止随机</button>
+      <button id="btnDelete">删除选中</button>
+    </div>
+    <h2 style="margin-top:14px">种子预览</h2>
+    <div class="row"><label>随机种子</label><input id="seed" type="text" value="20261226"></div>
+    <div class="actions"><button id="btnSim2">生成预览</button></div>
+    <div id="simOut" class="hint"></div>
+  </aside>
+</div>
+<script>
+// ---------- State ----------
+const S = {
+  library: null,          // loaded chunks.json
+  levels: new Map(),      // source key -> level JSON
+  excluded: new Map(),    // source key -> reason
+  currentSource: null,
+  chunks: [],             // chunks of current source
+  regions: [],            // excluded regions of current source (local coords)
+  tool: 'chunk',
+  zoom: 1,
+  selected: null,         // {kind:'chunk'|'region', index}
+  drag: null,
+  textures: null,         // FileList / map of url
+};
+const $ = id => document.getElementById(id);
+const log = msg => { $('log').textContent += msg + '\n'; $('log').scrollTop = $('log').scrollHeight; };
+const H = 480;
+const W8 = new Set(['8_1.json','8_2.json','8_3.json','8_4.json','8_4_boss.json']);
+const SPECIAL = ['hardcore','lost_map','funny_tanks','starman_running','liberation','stupidity','ambush'];
+const GLOBAL_IDS = new Set([1,6,7,8,9,10,15,16,53,54,103,104,137]);
+
+function isExcluded(name, level) {
+  if (W8.has(name)) return 'W8';
+  for (const f of SPECIAL) if (level[f]) return 'flag:'+f;
+  const ids = new Set((level.actors||[]).map(a=>a.id));
+  if (ids.has(53)||ids.has(103)) return 'boss_or_peach';
+  if (ids.has(15)) return 'autoscroll';
+  if (!level.size) return 'no_size';
+  return '';
+}
+function themeOf(level) {
+  const defs = new Set((level.backdrops||[]).map(b=>b.def));
+  const rules = [
+    ['underground',['Cave Background','Cave Background 2']],
+    ['castle',['Castle Background','Castle Background 2','Castle Background 3','Castle Loop Background']],
+    ['starland',['Starland Background']],
+    ['water',['Underwater Background']],
+    ['athletic',['Cliff Background']],
+  ];
+  for (const [t,names] of rules) if (names.some(n=>defs.has(n))) return t;
+  return 'overworld';
+}
+function defaultChunk(id, source, x0, x1, theme) {
+  return {
+    id, source, source_index:0, theme, role:'middle', allowed:true, weight:10,
+    bounds:[x0,0,x1,H], width:x1-x0, height:H,
+    extra_width_left:0, extra_width_right:0, extra_width_max:640,
+    extra_policy:'blank_or_ground', entry:{ground_y:null,open_height:240,can_land:false},
+    exit:{ground_y:null,open_height:240,can_land:false}, tags:[], excluded_regions:[],
+    data:{backdrops:[],collisions:[],actors:[]}
+  };
+}
+function sliceData(level, x0, x1) {
+  const y0=0, y1=H;
+  const backdrops = [];
+  for (const b of level.backdrops||[]) {
+    const p=b.pos||[0,0,0];
+    if (b.size) {
+      const bw=b.size[0], bh=b.size[1];
+      if (p[0]+bw<=x0 || p[0]>=x1) continue;
+      const ix0=Math.max(p[0],x0), ix1=Math.min(p[0]+bw,x1);
+      backdrops.push({...b, pos:[ix0-x0,p[1],...p.slice(2)], size:[ix1-ix0,bh]});
+    } else if (p[0]>=x0 && p[0]<x1) {
+      backdrops.push({...b, pos:[p[0]-x0,...p.slice(1)]});
+    }
+  }
+  const collisions = [];
+  for (const c of level.collisions||[]) {
+    const [px,py]=c.pos, [sx,sy]=c.size, [cw,ch]=c.cell_size;
+    const wx0=px, wy0=py, wx1=px+sx*cw, wy1=py+sy*ch;
+    if (wx1<=x0 || wx0>=x1 || wy1<=y0 || wy0>=y1) continue;
+    const ix0=Math.max(wx0,x0), ix1=Math.min(wx1,x1), iy0=Math.max(wy0,y0), iy1=Math.min(wy1,y1);
+    const cx0=Math.max(0,Math.floor((ix0-wx0)/cw)), cx1=Math.min(sx,Math.ceil((ix1-wx0)/cw));
+    const cy0=Math.max(0,Math.floor((iy0-wy0)/ch)), cy1=Math.min(sy,Math.ceil((iy1-wy0)/ch));
+    const cells=(c.cells||[]).filter(([cx,cy])=>cx>=cx0&&cx<cx1&&cy>=cy0&&cy<cy1)
+      .map(([cx,cy,f])=>[cx-cx0,cy-cy0,f]);
+    if (cells.length) collisions.push({pos:[wx0+cx0*cw-x0, wy0+cy0*ch-y0], size:[cx1-cx0,cy1-cy0], cell_size:[cw,ch], cells});
+  }
+  const actors=[];
+  for (const a of level.actors||[]) {
+    if (GLOBAL_IDS.has(a.id)) continue;
+    const p=a.pos||[0,0];
+    if (p[0]>=x0 && p[0]<x1 && p[1]>=y0 && p[1]<y1) actors.push({...a,pos:[p[0]-x0,...p.slice(1)]});
+  }
+  actors.sort((a,b)=>a.pos[0]-b.pos[0] || a.id-b.id);
+  return {backdrops,collisions,actors};
+}
+function estimateEdge(level,x,side) {
+  const lo=side==='entry'?x:x-64, hi=side==='entry'?x+64:x;
+  let best=null;
+  for (const c of level.collisions||[]) {
+    const [px,py]=c.pos,[cw,ch]=c.cell_size;
+    for (const [cx,cy,f] of c.cells||[]) {
+      if (!f) continue;
+      const wx=px+(cx+.5)*cw, wy=py+(cy+.5)*ch;
+      if (wx>=lo&&wx<hi&&wy>=256&&wy<=H) if (best===null||wy<best) best=wy;
+    }
+  }
+  return {ground_y:best===null?null:Math.round(best),open_height:240,can_land:best!==null};
+}
+
+// ---------- Rendering ----------
+function draw() {
+  const lv = S.levels.get(S.currentSource);
+  const w = lv ? (lv.size ? lv.size[0] : 8000) : 3200;
+  const z = S.zoom;
+  const cv = $('cv'), ctx = cv.getContext('2d');
+  cv.width = Math.ceil(w*z); cv.height = Math.ceil(H*z);
+  ctx.save(); ctx.scale(z,z);
+  ctx.fillStyle='#0d1015'; ctx.fillRect(0,0,w,H);
+  // draw collision cells (ground) as solid blocks
+  if (lv) {
+    for (const c of lv.collisions||[]) {
+      const [px,py]=c.pos,[cw,ch]=c.cell_size;
+      for (const [cx,cy,f] of c.cells||[]) {
+        if (!f) continue;
+        const x=px+cx*cw, y=py+cy*ch;
+        if (x>w||y>H||x+cw<0||y+ch<0) continue;
+        ctx.fillStyle = (f&128)?'#8c3b3b':'#3d4b3d';
+        ctx.fillRect(x,y,cw,ch);
+      }
+    }
+    // actors as small markers
+    for (const a of lv.actors||[]) {
+      const p=a.pos; if (!p||p[0]<0||p[0]>w||p[1]<0||p[1]>H) continue;
+      ctx.fillStyle = GLOBAL_IDS.has(a.id)?'#f2c14e':'#54c98a';
+      ctx.fillRect(p[0]-3,p[1]-3,6,6);
+    }
+  }
+  // chunk rectangles
+  S.chunks.forEach((c,i)=>{
+    const x0=c.bounds[0], x1=c.bounds[2];
+    const sel = S.selected && S.selected.kind==='chunk' && S.selected.index===i;
+    ctx.fillStyle = c.allowed ? 'rgba(84,201,138,.18)' : 'rgba(120,120,120,.12)';
+    ctx.fillRect(x0,0,x1-x0,H);
+    ctx.strokeStyle = sel ? '#fff' : (c.allowed?'#54c98a':'#777');
+    ctx.lineWidth = sel?2:1;
+    ctx.strokeRect(x0+.5,.5,x1-x0-1,H-1);
+    // extra width bands
+    if (c.extra_width_left>0) {
+      ctx.fillStyle='rgba(242,193,78,.28)';
+      ctx.fillRect(x0-c.extra_width_left,0,c.extra_width_left,H);
+    }
+    if (c.extra_width_right>0) {
+      ctx.fillStyle='rgba(242,193,78,.28)';
+      ctx.fillRect(x1,0,c.extra_width_right,H);
+    }
+    ctx.fillStyle='#fff'; ctx.font='12px monospace';
+    ctx.fillText(c.id, x0+4, 16);
+    ctx.fillText((c.extra_width_left||0)+' / '+(c.extra_width_right||0), x0+4, 32);
+  });
+  // excluded regions
+  S.regions.forEach((r,i)=>{
+    const sel = S.selected && S.selected.kind==='region' && S.selected.index===i;
+    ctx.fillStyle='rgba(224,82,99,.28)'; ctx.fillRect(r[0],r[1],r[2]-r[0],r[3]-r[1]);
+    ctx.strokeStyle=sel?'#fff':'#e05263'; ctx.lineWidth=sel?2:1;
+    ctx.strokeRect(r[0],r[1],r[2]-r[0],r[3]-r[1]);
+  });
+  // drag preview
+  if (S.drag) {
+    ctx.strokeStyle='#f2c14e'; ctx.setLineDash([5,4]);
+    ctx.strokeRect(S.drag.x0,S.drag.y0,S.drag.x1-S.drag.x0,S.drag.y1-S.drag.y0);
+    ctx.setLineDash([]);
+  }
+  ctx.restore();
+  $('chipStatus').textContent = S.currentSource + ' | ' + S.chunks.length + ' 块 | ' + S.regions.length + ' 排除区';
+}
+function renderSources() {
+  const el=$('sourceList'); el.innerHTML='';
+  for (const [key,lv] of S.levels) {
+    const reason=S.excluded.get(key)||'';
+    const div=document.createElement('div');
+    div.className='src'+(reason?' excluded':'')+(key===S.currentSource?' active':'');
+    div.innerHTML='<span>'+key.split('/').pop()+'</span><span class="badge">'+reason+'</span>';
+    div.onclick=()=>selectSource(key);
+    el.appendChild(div);
+  }
+}
+function selectSource(key) {
+  S.currentSource=key;
+  const lv=S.levels.get(key);
+  S.chunks = (S.library?.chunks||[]).filter(c=>c.source===key);
+  S.regions = [];
+  for (const c of S.chunks) if (c.excluded_regions?.length) {
+    // remap to source coordinates for display
+  }
+  S.selected=null; renderSources(); renderInspector(); draw();
+}
+function renderInspector() {
+  const body=$('inspectorBody');
+  const sel=S.selected;
+  if (!sel || !((sel.kind==='chunk'&&S.chunks[sel.index])||(sel.kind==='region'&&S.regions[sel.index]))) {
+    body.innerHTML='<p class="hint">在画布上点击或绘制一个地形块。</p>'; return;
+  }
+  if (sel.kind==='region') {
+    const r=S.regions[sel.index];
+    body.innerHTML='<div class="hint">排除区（源坐标）</div>'+
+      ['x0','y0','x1','y1'].map((k,i)=>'<div class="row"><label>'+k+'</label><input type="number" data-r="'+i+'" value="'+r[i]+'"></div>').join('');
+    body.querySelectorAll('input').forEach(inp=>inp.onchange=()=>{r[+inp.dataset.r]=+inp.value;draw();});
+    return;
+  }
+  const c=S.chunks[sel.index];
+  const fields=[
+    ['id','text',c.id],['x0','number',c.bounds[0]],['x1','number',c.bounds[2]],
+    ['height','number',c.height],['extra_width_left','number',c.extra_width_left||0],
+    ['extra_width_right','number',c.extra_width_right||0],['weight','number',c.weight||10],
+    ['role','text',c.role],['theme','text',c.theme],
+    ['entry.ground_y','text',c.entry?.ground_y??''],['exit.ground_y','text',c.exit?.ground_y??''],
+  ];
+  body.innerHTML=fields.map(([k,t,v])=>'<div class="row"><label>'+k+'</label><input type="'+t+'" data-f="'+k+'" value="'+v+'"></div>').join('')+
+    '<label><input type="checkbox" data-f="allowed" '+(c.allowed?'checked':'')+'> 允许参与随机</label>';
+  body.querySelectorAll('input').forEach(inp=>inp.onchange=()=>{
+    const k=inp.dataset.f, v=inp.type==='checkbox'?inp.checked:(inp.type==='number'?+inp.value:inp.value);
+    if (k==='id') c.id=v;
+    else if (k==='x0') c.bounds[0]=v, c.width=c.bounds[2]-c.bounds[0];
+    else if (k==='x1') c.bounds[2]=v, c.width=c.bounds[2]-c.bounds[0];
+    else if (k==='height') { c.height=H; alert('矩形高度必须为 480px，已自动锁定为 480'); }
+    else if (k==='extra_width_left') c.extra_width_left=Math.max(0,Math.min(c.extra_width_max||640,v));
+    else if (k==='extra_width_right') c.extra_width_right=Math.max(0,Math.min(c.extra_width_max||640,v));
+    else if (k==='weight') c.weight=Math.max(1,v);
+    else if (k==='role') c.role=v;
+    else if (k==='theme') c.theme=v;
+    else if (k==='entry.ground_y') c.entry.ground_y=(v===''?null:+v);
+    else if (k==='exit.ground_y') c.exit.ground_y=(v===''?null:+v);
+    else if (k==='allowed') c.allowed=v;
+    renderInspector(); draw();
+  });
+}
+
+// ---------- Mouse ----------
+function canvasPos(e) {
+  const r=$('cv').getBoundingClientRect();
+  return [Math.round((e.clientX-r.left)/S.zoom), Math.round((e.clientY-r.top)/S.zoom)];
+}
+$('cv').addEventListener('mousedown',e=>{
+  const [x,y]=canvasPos(e);
+  if (S.tool==='select') {
+    const ci=S.chunks.findIndex(c=>x>=c.bounds[0]-c.extra_width_left&&x<=c.bounds[2]+c.extra_width_right);
+    if (ci>=0) S.selected={kind:'chunk',index:ci};
+    else {
+      const ri=S.regions.findIndex(r=>x>=r[0]&&x<=r[2]&&y>=r[1]&&y<=r[3]);
+      S.selected=ri>=0?{kind:'region',index:ri}:null;
+    }
+    renderInspector(); draw(); return;
+  }
+  const sx=Math.floor(x/32)*32;
+  S.drag={x0:S.tool==='chunk'?sx:x, y0:S.tool==='chunk'?0:y, x1:S.tool==='chunk'?sx+(+$('chunkW').value):x, y1:S.tool==='chunk'?H:y};
+});
+$('cv').addEventListener('mousemove',e=>{
+  if (!S.drag) return;
+  const [x,y]=canvasPos(e);
+  if (S.tool==='chunk') { S.drag.x1=Math.max(S.drag.x0+32,Math.floor(x/32)*32); S.drag.y1=H; }
+  else { S.drag.x1=x; S.drag.y1=y; }
+  draw();
+});
+window.addEventListener('mouseup',e=>{
+  if (!S.drag) return;
+  const d=S.drag; S.drag=null;
+  const lv=S.levels.get(S.currentSource);
+  if (S.tool==='chunk' && lv) {
+    const x0=Math.min(d.x0,d.x1), x1=Math.max(d.x0,d.x1);
+    const c=defaultChunk(S.currentSource.replace(/\.json$/,'')+'_c'+String(S.chunks.length).padStart(2,'0'), S.currentSource, x0,x1, themeOf(lv));
+    c.source_index=S.chunks.length;
+    c.data=sliceData(lv,x0,x1);
+    c.entry=estimateEdge(lv,x0,'entry'); c.exit=estimateEdge(lv,x1,'exit');
+    S.chunks.push(c); S.chunks.sort((a,b)=>a.bounds[0]-b.bounds[0]);
+    S.selected={kind:'chunk',index:S.chunks.indexOf(c)};
+    log('新增块 '+c.id+' ['+x0+','+x1+'] H=480, actors='+c.data.actors.length);
+  } else if (S.tool==='exclude') {
+    const r=[Math.min(d.x0,d.x1),Math.min(d.y0,d.y1),Math.max(d.x0,d.x1),Math.max(d.y0,d.y1)];
+    S.regions.push(r); S.selected={kind:'region',index:S.regions.length-1};
+    log('新增排除区 '+JSON.stringify(r));
+  }
+  renderInspector(); draw();
+});
+
+// ---------- Deterministic PRNG (matches SEED_SPEC.md) ----------
+function fnv1a32(str){const b=new TextEncoder().encode(str);let h=0x811c9dc5;for(const c of b){h^=c;h=Math.imul(h,0x01000193)>>>0;}return h>>>0;}
+function splitmix32(st){let z=(st[0]=(st[0]+0x9e3779b9)>>>0);z=Math.imul(z^(z>>>16),0x85ebca6b)>>>0;z=Math.imul(z^(z>>>13),0xc2b2ae35)>>>0;return (z^(z>>>16))>>>0;}
+function rotl(x,k){return ((x<<k)|(x>>>(32-k)))>>>0;}
+function rngFrom(seed){const st=[seed],s=[];for(let i=0;i<4;i++)s.push(splitmix32(st));return s;}
+function rngNext(s){const res=Math.imul(rotl(Math.imul(s[1],5)>>>0,7),9)>>>0;const t=(s[1]<<9)>>>0;s[2]^=s[0];s[3]^=s[1];s[1]^=s[2];s[0]^=s[3];s[2]^=t;s[3]=rotl(s[3],11);for(let i=0;i<4;i++)s[i]>>>=0;return res;}
+function rngBelow(s,n){const buf=Math.imul(rngNext(s),n)>>>0;return Math.floor(rngNext(s)/0x100000000*n);} // simplified for preview
+
+function simulate() {
+  const seed=$('seed').value||'default';
+  const all=(S.library?.chunks||S.chunks).filter(c=>c.allowed).sort((a,b)=>a.id.localeCompare(b.id));
+  const rng=rngFrom(fnv1a32(seed));
+  const target=3+rngBelow(rng,3);
+  const out=[]; let cur=null;
+  for (let i=0;i<5;i++) {
+    const pool=(i===0?all.filter(c=>c.role==='start'):all.filter(c=>c.role==='middle'));
+    const list=pool.length?pool:all;
+    cur=list[rngBelow(rng,list.length)];
+    if (!cur) break;
+    out.push(cur);
+    if (out.length>=target) break;
+  }
+  const w=out.reduce((a,c)=>a+c.width+(c.extra_width_right||0)+(c.extra_width_left||0),0);
+  $('simOut').textContent='seed='+seed+' 目标段数='+target+' 选中='+out.length+' 总宽≈'+w+'px\n'+out.map(c=>c.id).join(' → ');
+  log('[预览] '+seed+': '+out.map(c=>c.id).join(' → '));
+}
+
+// ---------- UI wiring ----------
+$('tool').onchange=e=>S.tool=e.target.value;
+$('zoom').onchange=e=>{S.zoom=+e.target.value||1;draw();};
+$('btnAuto').onclick=()=>{
+  const lv=S.levels.get(S.currentSource); if(!lv)return;
+  const w=lv.size[0], cw=+$('chunkW').value||640;
+  const base=S.currentSource.replace(/\.json$/,'');
+  S.chunks=[];
+  for (let x0=0,i=0;x0<w;x0+=cw,i++) {
+    const x1=Math.min(x0+cw,w);
+    const c=defaultChunk(base+'_c'+String(i).padStart(2,'0'),S.currentSource,x0,x1,themeOf(lv));
+    c.source_index=i; c.data=sliceData(lv,x0,x1);
+    c.entry=estimateEdge(lv,x0,'entry'); c.exit=estimateEdge(lv,x1,'exit');
+    S.chunks.push(c);
+  }
+  S.selected=null; renderInspector(); draw(); log('自动等分 '+S.currentSource+' → '+S.chunks.length+' 块（宽 '+cw+', 高 480）');
+};
+$('btnClear').onclick=()=>{S.chunks=[];S.regions=[];S.selected=null;renderInspector();draw();};
+$('btnDelete').onclick=()=>{
+  if(!S.selected)return;
+  if(S.selected.kind==='chunk') S.chunks.splice(S.selected.index,1);
+  else S.regions.splice(S.selected.index,1);
+  S.selected=null;renderInspector();draw();
+};
+$('btnToggleAllowed').onclick=()=>{
+  if(S.selected?.kind==='chunk') {S.chunks[S.selected.index].allowed=!S.chunks[S.selected.index].allowed;renderInspector();draw();}
+};
+$('btnSim').onclick=simulate; $('btnSim2').onclick=simulate;
+
+$('fileLevel').onchange=async e=>{
+  for (const f of e.target.files) {
+    const lv=JSON.parse(await f.text());
+    const key='MarioForever/levels/'+f.name;
+    S.levels.set(key,lv);
+    S.excluded.set(key,isExcluded(f.name,lv));
+  }
+  renderSources();
+  if(!S.currentSource) selectSource([...S.levels.keys()][0]);
+  log('载入 '+e.target.files.length+' 个关卡 JSON');
+};
+$('fileChunks').onchange=async e=>{
+  const f=e.target.files[0]; if(!f)return;
+  S.library=JSON.parse(await f.text());
+  $('hdrStatus').textContent='块库: '+S.library.chunks.length+' 块';
+  if(!S.levels.size) {
+    // 从块库里的 source 名称构造占位关卡列表，便于审查标注
+    const srcs=[...new Set(S.library.chunks.map(c=>c.source))];
+    for(const s of srcs) { S.levels.set(s,{size:[Math.max(...S.library.chunks.filter(c=>c.source===s).map(c=>c.bounds[2])),H]}); }
+    renderSources(); selectSource(srcs[0]);
+  } else selectSource(S.currentSource);
+  log('载入块库 '+f.name+' ('+S.library.chunks.length+' 块)');
+};
+$('fileTextures').onchange=async e=>{ S.textures=e.target.files; log('贴图目录已关联 ('+e.target.files.length+' 个文件)'); };
+$('btnDemo').onclick=async()=>{
+  const res=await fetch('chunks.json');
+  if(!res.ok){log('无法读取 chunks.json，请手动选择块库文件');return;}
+  S.library=await res.json();
+  $('hdrStatus').textContent='块库: '+S.library.chunks.length+' 块';
+  const srcs=[...new Set(S.library.chunks.map(c=>c.source))];
+  for(const s of srcs) if(!S.levels.has(s)) S.levels.set(s,{size:[Math.max(...S.library.chunks.filter(c=>c.source===s).map(c=>c.bounds[2])),H]});
+  renderSources(); selectSource(srcs[0]);
+  log('示例块库已载入：'+S.library.chunks.length+' 块，'+srcs.length+' 个源关卡');
+};
+$('btnExport').onclick=()=>{
+  if(!S.library){log('请先载入块库');return;}
+  // 把当前编辑的块写回 library
+  const others=S.library.chunks.filter(c=>c.source!==S.currentSource);
+  S.library.chunks=[...others,...S.chunks];
+  S.library.stats={...S.library.stats,chunks:S.library.chunks.length};
+  const blob=new Blob([JSON.stringify(S.library,null,2)],{type:'application/json'});
+  const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download='chunks.json'; a.click();
+  log('已导出 chunks.json ('+S.library.chunks.length+' 块)');
+};
+renderInspector();
+</script>
+</body>
+</html>

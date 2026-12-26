@@ -17,7 +17,7 @@
   input[type=number] { width:70px; }
   input[type=text] { width:180px; }
   #workspace { flex:1; display:flex; min-height:0; }
-  #sidebar { width:300px; background:var(--panel); border-right:1px solid var(--line); display:flex; flex-direction:column; min-height:0; }
+  #sidebar { width:200px; background:var(--panel); border-right:1px solid var(--line); display:flex; flex-direction:column; min-height:0; }
   #sidebar h2 { font-size:13px; margin:0; padding:8px 10px; border-bottom:1px solid var(--line); color:var(--accent); }
   #sourceList { flex:1; overflow:auto; padding:6px; }
   .src { padding:4px 6px; border-radius:4px; cursor:pointer; display:flex; justify-content:space-between; gap:6px; align-items:center; }
@@ -28,8 +28,10 @@
   #main { flex:1; display:flex; flex-direction:column; min-width:0; }
   #toolbar { padding:6px 10px; background:var(--panel); border-bottom:1px solid var(--line); display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
   #chipStatus { color:var(--dim); font-size:12px; }
+  #preview {border:1px solid var(--line);border-radius:8px;}
+  #route {padding:8px 0;color:var(--accent);}
   #scrollWrap { flex:1; overflow:auto; position:relative; }
-  #stage { position:relative; margin:16px; box-shadow:0 0 0 1px var(--line); user-select:none; }
+  #stage { width:max-content; position:relative; margin:16px; box-shadow:0 0 0 1px var(--line); user-select:none; }
   #stage canvas { display:block; }
   #inspector { width:290px; background:var(--panel); border-left:1px solid var(--line); padding:10px; overflow:auto; }
   #inspector h2 { font-size:13px; margin:0 0 8px; color:var(--accent); }
@@ -49,6 +51,7 @@
   <label>贴图根目录 <input id="fileTextures" type="file" webkitdirectory multiple></label>
   <button id="btnDemo">加载示例（当前块库）</button>
   <button id="btn1_1">直接编辑 1-1</button>
+  <button id="runtime">导出游戏库 library.json</button>
   <button id="btnExport">导出 chunks.json</button>
   <span id="hdrStatus"></span>
 </header>
@@ -63,12 +66,13 @@
         <select id="tool">
           <option value="chunk">画地形块矩形（H=480 固定）</option>
           <option value="exclude">画排除区矩形</option>
-          <option value="select">选择 / 拖动</option>
+          <option value="select">选择</option>
         </select>
       </label>
       <label>块宽 <input id="chunkW" type="number" value="640" min="32" step="32"></label>
       <label>缩放 <input id="zoom" type="number" value="1" min="0.25" max="2" step="0.25"></label>
       <button id="btnAuto">自动等分 640px</button>
+      <button id="undo" disabled>撤销</button>
       <button id="btnClear">清空本关块</button>
       <button id="btnSim">种子预览</button>
       <span id="chipStatus"></span>
@@ -90,10 +94,18 @@
     </div>
     <h2 style="margin-top:14px">种子预览</h2>
     <div class="row"><label>随机种子</label><input id="seed" type="text" value="20261226"></div>
-    <div class="actions"><button id="btnSim2">生成预览</button></div>
+    <div class="actions"><button id="roll">换种子</button><button id="btnSim2">生成预览</button></div>
     <div id="simOut" class="hint"></div>
   </aside>
 </div>
+<dialog id="preview" style="max-width:90vw;background:#14191f;color:white">
+  <button onclick="this.parentElement.close()">返回编辑</button>
+  <button id="saveLevel">下载关卡 JSON</button>
+  <div id="route"></div>
+  <div style="overflow:auto"><canvas id="result"></canvas></div>
+</dialog>
+<script src="random.js"></script>
+<script src="textures.js"></script>
 <script>
 // ---------- State ----------
 const S = {
@@ -109,7 +121,7 @@ const S = {
   drag: null,
   textures: null,         // FileList / map of url
   defs: {},               // editor.json defs
-  spriteSize: ()=>null,
+  atlas: textureRenderer(draw),
 };
 const $ = id => document.getElementById(id);
 const log = msg => { $('log').textContent += msg + '\n'; $('log').scrollTop = $('log').scrollHeight; };
@@ -200,12 +212,14 @@ function estimateEdge(level,x,side) {
 
 // ---------- Rendering ----------
 function draw() {
-  const lv = S.levels.get(S.currentSource);
-  const w = lv ? (lv.size ? lv.size[0] : 8000) : 3200;
-  const z = S.zoom;
-  const cv = $('cv'), ctx = cv.getContext('2d');
+  paintLevel($('cv'),S.levels.get(S.currentSource),S.zoom,true);
+  if ($('preview').open) paintLevel($('result'),S.preview,1,false);
+}
+function paintLevel(cv,lv,z,editing) {
+  const w = lv?.size?.[0] || 3200;
+  const ctx = cv.getContext('2d');
   cv.width = Math.ceil(w*z); cv.height = Math.ceil(H*z);
-  ctx.save(); ctx.scale(z,z);
+  ctx.save(); ctx.scale(z,z); ctx.imageSmoothingEnabled=false;
   ctx.fillStyle='#0d1015'; ctx.fillRect(0,0,w,H);
   // draw collision cells (ground) as solid blocks
   if (lv) {
@@ -216,19 +230,23 @@ function draw() {
       const bx=Math.max(0,p[0]), by=Math.max(0,p[1]);
       const bw=Math.min(w,p[0]+b.size[0])-bx, bh=Math.min(H,p[1]+b.size[1])-by;
       if (bw<=0||bh<=0) continue;
-      ctx.fillStyle = p[2]===190 ? 'rgba(70,96,130,.25)' : 'rgba(59,123,163,.18)';
-      ctx.fillRect(bx,by,bw,bh);
+      if (b.colors) {
+        const gradient=ctx.createLinearGradient(0,by,0,by+bh);
+        gradient.addColorStop(0,'rgb('+b.colors[0].slice(0,3)+')');
+        gradient.addColorStop(1,'rgb('+b.colors.at(-1).slice(0,3)+')');
+        ctx.fillStyle=gradient;
+        ctx.fillRect(bx,by,bw,bh);
+      } else if (b.sprite) S.atlas.paint(ctx,b.sprite,b);
     }
-    // tiles (depth < 100) using editor.json sprite dimensions when available
-    for (const b of lv.backdrops||[]) {
-      const p=b.pos||[0,0,0];
-      if (p[2]>=100) continue;
-      const dim = S.defs[b.def]?.sprite ? S.spriteSize(S.defs[b.def].sprite) : null;
-      const bw=b.size?b.size[0]:(dim?dim[0]:32), bh=b.size?b.size[1]:(dim?dim[1]:32);
-      if (p[0]+bw<=0||p[0]>=w||p[1]+bh<=0||p[1]>=H) continue;
-      ctx.fillStyle = (p[2]===20) ? '#6da86b' : '#5b6f8a';
-      ctx.fillRect(p[0],p[1],bw,bh);
+    for (const b of [...(lv.backdrops||[])].sort((a,b)=>b.pos[2]-a.pos[2])) {
+      const p=b.pos;
+      if (p[2]>=100 || p[1]>=H || p[0]>=w) continue;
+      if (!S.atlas.paint(ctx,b.sprite || S.defs[b.def]?.sprite,b)) {
+        ctx.fillStyle='#5b6f8a';
+        ctx.fillRect(p[0],p[1],b.size?.[0]||32,b.size?.[1]||32);
+      }
     }
+    if (editing)
     for (const c of lv.collisions||[]) {
       const [px,py]=c.pos,[cw,ch]=c.cell_size;
       for (const [cx,cy,f] of c.cells||[]) {
@@ -242,10 +260,12 @@ function draw() {
     // actors as small markers
     for (const a of lv.actors||[]) {
       const p=a.pos; if (!p||p[0]<0||p[0]>w||p[1]<0||p[1]>H) continue;
+      if (S.atlas.paint(ctx,S.defs[a.def]?.sprite,a)) continue;
       ctx.fillStyle = GLOBAL_IDS.has(a.id)?'#f2c14e':'#54c98a';
       ctx.fillRect(p[0]-3,p[1]-3,6,6);
     }
   }
+  if (!editing) {ctx.restore();return;}
   // chunk rectangles
   S.chunks.forEach((c,i)=>{
     const x0=c.bounds[0], x1=c.bounds[2];
@@ -290,19 +310,50 @@ function renderSources() {
     const reason=S.excluded.get(key)||'';
     const div=document.createElement('div');
     div.className='src'+(reason?' excluded':'')+(key===S.currentSource?' active':'');
-    div.innerHTML='<span>'+key.split('/').pop()+'</span><span class="badge">'+reason+'</span>';
-    div.onclick=()=>selectSource(key);
+    div.textContent=key.split('/').pop()+' '+reason;
+    div.onclick=async()=>{
+      selectSource(key);
+      if (!lv.partial || location.protocol==='file:' || !/^(MarioForever|MarioTogether)\/levels\/[\w-]+\.json$/.test(key)) return;
+      try {
+        const source=await json('../../assets/data/'+key);
+        if (S.levels.get(key)!==lv) return;
+        S.levels.set(key,source);
+        if (S.currentSource===key) draw();
+      } catch {log('仅显示块库数据，修改边界需加载完整关卡');}
+    };
     el.appendChild(div);
   }
 }
-function selectSource(key) {
-  S.currentSource=key;
-  const lv=S.levels.get(key);
-  S.chunks = (S.library?.chunks||[]).filter(c=>c.source===key);
-  S.regions = [];
-  for (const c of S.chunks) if (c.excluded_regions?.length) {
-    // remap to source coordinates for display
+const historyStack=[];
+function remember() {
+  historyStack.push(structuredClone([S.chunks,S.regions]));
+  if (historyStack.length>16) historyStack.shift();
+  $('undo').disabled=false;
+}
+$('undo').onclick=()=>{
+  if (!historyStack.length) return;
+  [S.chunks,S.regions]=historyStack.pop();
+  $('undo').disabled=!historyStack.length;
+  S.selected=null; renderInspector(); draw();
+};
+function commitSource() {
+  if (!S.currentSource) return;
+  if (!S.library) S.library={format:'klawiatura-random-chunks',version:1,chunks:[],excluded_sources:[]};
+  S.library.source_regions ||= {};
+  S.library.source_regions[S.currentSource]=structuredClone(S.regions);
+  for (const c of S.chunks) {
+    c.excluded_regions=S.regions.filter(([l,,r])=>l<c.bounds[2] && r>c.bounds[0])
+      .map(([l,t,r,b])=>[Math.max(0,l-c.bounds[0]),t,Math.min(c.width,r-c.bounds[0]),b]);
   }
+  S.library.chunks=S.library.chunks.filter(c=>c.source!==S.currentSource).concat(S.chunks);
+  S.library.stats={...S.library.stats,chunks:S.library.chunks.length};
+}
+function selectSource(key) {
+  commitSource();
+  historyStack.length=0; $('undo').disabled=true;
+  S.currentSource=key;
+  S.chunks=(S.library?.chunks||[]).filter(c=>c.source===key);
+  S.regions=structuredClone(S.library?.source_regions?.[key]) || S.chunks.flatMap(c=>(c.excluded_regions||[]).map(([l,t,r,b])=>[l+c.bounds[0],t,r+c.bounds[0],b]));
   S.selected=null; renderSources(); renderInspector(); draw();
 }
 function renderInspector() {
@@ -315,10 +366,13 @@ function renderInspector() {
     const r=S.regions[sel.index];
     body.innerHTML='<div class="hint">排除区（源坐标）</div>'+
       ['x0','y0','x1','y1'].map((k,i)=>'<div class="row"><label>'+k+'</label><input type="number" data-r="'+i+'" value="'+r[i]+'"></div>').join('');
-    body.querySelectorAll('input').forEach(inp=>inp.onchange=()=>{r[+inp.dataset.r]=+inp.value;draw();});
+    body.querySelectorAll('input').forEach(inp=>inp.onchange=()=>{remember();r[+inp.dataset.r]=+inp.value;draw();});
     return;
   }
   const c=S.chunks[sel.index];
+  const part=RandomLevel.candidate(c);
+  const note=part ? '可用范围 '+(c.bounds[0]+(part.trimLeft||0))+' – '+(c.bounds[0]+(part.trimLeft||0)+part.width)+' px'
+    : '未入选，请检查开关、排除区、角色和接缝';
   const fields=[
     ['id','text',c.id],['x0','number',c.bounds[0]],['x1','number',c.bounds[2]],
     ['height','number',c.height],['extra_width_left','number',c.extra_width_left||0],
@@ -326,13 +380,21 @@ function renderInspector() {
     ['role','text',c.role],['theme','text',c.theme],
     ['entry.ground_y','text',c.entry?.ground_y??''],['exit.ground_y','text',c.exit?.ground_y??''],
   ];
-  body.innerHTML=fields.map(([k,t,v])=>'<div class="row"><label>'+k+'</label><input type="'+t+'" data-f="'+k+'" value="'+v+'"></div>').join('')+
+  body.innerHTML='<p class="hint">'+note+'</p>'+fields.map(([k,t,v])=>'<div class="row"><label>'+k+'</label><input type="'+t+'" data-f="'+k+'" value="'+String(v).replaceAll('&','&amp;').replaceAll('"','&quot;')+'"></div>').join('')+
     '<label><input type="checkbox" data-f="allowed" '+(c.allowed?'checked':'')+'> 允许参与随机</label>';
   body.querySelectorAll('input').forEach(inp=>inp.onchange=()=>{
+    remember();
     const k=inp.dataset.f, v=inp.type==='checkbox'?inp.checked:(inp.type==='number'?+inp.value:inp.value);
     if (k==='id') c.id=v;
-    else if (k==='x0') c.bounds[0]=v, c.width=c.bounds[2]-c.bounds[0];
-    else if (k==='x1') c.bounds[2]=v, c.width=c.bounds[2]-c.bounds[0];
+    else if (k==='x0'||k==='x1') {
+      const lv=S.levels.get(c.source), l=k==='x0'?v:c.bounds[0], r=k==='x1'?v:c.bounds[2];
+      if (lv?.partial || !lv?.collisions || l<0 || r>lv.size[0] || r<=l) {
+        log('请先加载完整源关卡并检查边界'); renderInspector(); return;
+      }
+      c.bounds=[l,0,r,H]; c.width=r-l;
+      c.data=sliceData(lv,l,r);
+      c.entry=estimateEdge(lv,l,'entry'); c.exit=estimateEdge(lv,r,'exit');
+    }
     else if (k==='height') { c.height=H; alert('矩形高度必须为 480px，已自动锁定为 480'); }
     else if (k==='extra_width_left') c.extra_width_left=Math.max(0,Math.min(c.extra_width_max||640,v));
     else if (k==='extra_width_right') c.extra_width_right=Math.max(0,Math.min(c.extra_width_max||640,v));
@@ -354,13 +416,13 @@ function canvasPos(e) {
 $('cv').addEventListener('mousedown',e=>{
   const [x,y]=canvasPos(e);
   if (S.tool==='select') {
-    const ci=S.chunks.findIndex(c=>x>=c.bounds[0]-c.extra_width_left&&x<=c.bounds[2]+c.extra_width_right);
-    if (ci>=0) S.selected={kind:'chunk',index:ci};
-    else {
-      const ri=S.regions.findIndex(r=>x>=r[0]&&x<=r[2]&&y>=r[1]&&y<=r[3]);
-      S.selected=ri>=0?{kind:'region',index:ri}:null;
-    }
+    const ri=S.regions.findIndex(r=>x>=r[0]&&x<=r[2]&&y>=r[1]&&y<=r[3]);
+    const ci=S.chunks.findIndex(c=>x>=c.bounds[0]&&x<c.bounds[2]);
+    S.selected=ri>=0?{kind:'region',index:ri}:ci>=0?{kind:'chunk',index:ci}:null;
     renderInspector(); draw(); return;
+  }
+  if (S.levels.get(S.currentSource)?.partial || !S.levels.get(S.currentSource)?.collisions || S.excluded.get(S.currentSource)) {
+    log('请先加载未排除的完整关卡'); return;
   }
   const sx=Math.floor(x/32)*32;
   S.drag={x0:S.tool==='chunk'?sx:x, y0:S.tool==='chunk'?0:y, x1:S.tool==='chunk'?sx+(+$('chunkW').value):x, y1:S.tool==='chunk'?H:y};
@@ -374,11 +436,14 @@ $('cv').addEventListener('mousemove',e=>{
 });
 window.addEventListener('mouseup',e=>{
   if (!S.drag) return;
-  const d=S.drag; S.drag=null;
+  const d=S.drag; S.drag=null; remember();
   const lv=S.levels.get(S.currentSource);
   if (S.tool==='chunk' && lv) {
-    const x0=Math.min(d.x0,d.x1), x1=Math.max(d.x0,d.x1);
-    const c=defaultChunk(S.currentSource.replace(/\.json$/,'')+'_c'+String(S.chunks.length).padStart(2,'0'), S.currentSource, x0,x1, themeOf(lv));
+    const x0=Math.min(d.x0,d.x1), x1=Math.min(lv.size[0],Math.max(d.x0,d.x1));
+    const base=S.currentSource.split('/').pop().replace(/\.json$/,'')+'_c';
+    let i=S.chunks.length;
+    while (S.chunks.some(c=>c.id===base+String(i).padStart(2,'0'))) ++i;
+    const c=defaultChunk(base+String(i).padStart(2,'0'), S.currentSource, x0,x1, themeOf(lv));
     c.source_index=S.chunks.length;
     c.data=sliceData(lv,x0,x1);
     c.entry=estimateEdge(lv,x0,'entry'); c.exit=estimateEdge(lv,x1,'exit');
@@ -387,6 +452,7 @@ window.addEventListener('mouseup',e=>{
     log('新增块 '+c.id+' ['+x0+','+x1+'] H=480, actors='+c.data.actors.length);
   } else if (S.tool==='exclude') {
     const r=[Math.min(d.x0,d.x1),Math.min(d.y0,d.y1),Math.max(d.x0,d.x1),Math.max(d.y0,d.y1)];
+    if (r[0]===r[2] || r[1]===r[3]) return;
     S.regions.push(r); S.selected={kind:'region',index:S.regions.length-1};
     log('新增排除区 '+JSON.stringify(r));
   }
@@ -394,40 +460,36 @@ window.addEventListener('mouseup',e=>{
 });
 
 // ---------- Deterministic PRNG (matches SEED_SPEC.md) ----------
-function fnv1a32(str){const b=new TextEncoder().encode(str);let h=0x811c9dc5;for(const c of b){h^=c;h=Math.imul(h,0x01000193)>>>0;}return h>>>0;}
-function splitmix32(st){let z=(st[0]=(st[0]+0x9e3779b9)>>>0);z=Math.imul(z^(z>>>16),0x85ebca6b)>>>0;z=Math.imul(z^(z>>>13),0xc2b2ae35)>>>0;return (z^(z>>>16))>>>0;}
-function rotl(x,k){return ((x<<k)|(x>>>(32-k)))>>>0;}
-function rngFrom(seed){const st=[seed],s=[];for(let i=0;i<4;i++)s.push(splitmix32(st));return s;}
-function rngNext(s){const res=Math.imul(rotl(Math.imul(s[1],5)>>>0,7),9)>>>0;const t=(s[1]<<9)>>>0;s[2]^=s[0];s[3]^=s[1];s[1]^=s[2];s[0]^=s[3];s[2]^=t;s[3]=rotl(s[3],11);for(let i=0;i<4;i++)s[i]>>>=0;return res;}
-function rngBelow(s,n){const buf=Math.imul(rngNext(s),n)>>>0;return Math.floor(rngNext(s)/0x100000000*n);} // simplified for preview
-
-function simulate() {
-  const seed=$('seed').value||'default';
-  const all=(S.library?.chunks||S.chunks).filter(c=>c.allowed).sort((a,b)=>a.id.localeCompare(b.id));
-  const rng=rngFrom(fnv1a32(seed));
-  const target=3+rngBelow(rng,3);
-  const out=[]; let cur=null;
-  for (let i=0;i<5;i++) {
-    const pool=(i===0?all.filter(c=>c.role==='start'):all.filter(c=>c.role==='middle'));
-    const list=pool.length?pool:all;
-    cur=list[rngBelow(rng,list.length)];
-    if (!cur) break;
-    out.push(cur);
-    if (out.length>=target) break;
-  }
-  const w=out.reduce((a,c)=>a+c.width+(c.extra_width_right||0)+(c.extra_width_left||0),0);
-  $('simOut').textContent='seed='+seed+' 目标段数='+target+' 选中='+out.length+' 总宽≈'+w+'px\n'+out.map(c=>c.id).join(' → ');
-  log('[预览] '+seed+': '+out.map(c=>c.id).join(' → '));
+function download(file,data) {
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([JSON.stringify(data)],{type:'application/json'}));
+  a.download=file; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),1000);
 }
+function simulate() {
+  try {
+    commitSource();
+    const lib=RandomLevel.compile(S.library);
+    S.preview=RandomLevel.generate(lib,$('seed').value);
+    $('route').textContent=$('simOut').textContent=S.preview.seed+' · '+lib.pool.length+' 个候选 · '+S.preview.size[0]+'px · '+S.preview.segments.join(' → ');
+    $('preview').showModal(); draw();
+  } catch(err) { log('预览失败：'+err.message); }
+}
+$('roll').onclick=()=>{ $('seed').value=crypto.getRandomValues(new Uint32Array(1))[0]; simulate(); };
+$('saveLevel').onclick=()=>download('random-level.json',S.preview);
+$('runtime').onclick=()=>{
+  try {commitSource();download('library.json',RandomLevel.compile(S.library));}
+  catch(err) {log('导出失败：'+err.message);}
+};
 
 // ---------- UI wiring ----------
 $('tool').onchange=e=>S.tool=e.target.value;
 $('zoom').onchange=e=>{S.zoom=+e.target.value||1;draw();};
 $('btnAuto').onclick=()=>{
   const lv=S.levels.get(S.currentSource); if(!lv)return;
-  const w=lv.size[0], cw=+$('chunkW').value||640;
+  if (lv.partial || !lv.collisions || S.excluded.get(S.currentSource)) return log('请先加载未排除的完整关卡');
+  const w=lv.size[0], cw=Math.max(32,Math.trunc(+$('chunkW').value)||640);
   const base=S.currentSource.replace(/\.json$/,'');
-  S.chunks=[];
+  remember(); S.chunks=[];
   for (let x0=0,i=0;x0<w;x0+=cw,i++) {
     const x1=Math.min(x0+cw,w);
     const c=defaultChunk(base+'_c'+String(i).padStart(2,'0'),S.currentSource,x0,x1,themeOf(lv));
@@ -437,15 +499,16 @@ $('btnAuto').onclick=()=>{
   }
   S.selected=null; renderInspector(); draw(); log('自动等分 '+S.currentSource+' → '+S.chunks.length+' 块（宽 '+cw+', 高 480）');
 };
-$('btnClear').onclick=()=>{S.chunks=[];S.regions=[];S.selected=null;renderInspector();draw();};
+$('btnClear').onclick=()=>{remember();S.chunks=[];S.regions=[];S.selected=null;renderInspector();draw();};
 $('btnDelete').onclick=()=>{
   if(!S.selected)return;
+  remember();
   if(S.selected.kind==='chunk') S.chunks.splice(S.selected.index,1);
   else S.regions.splice(S.selected.index,1);
   S.selected=null;renderInspector();draw();
 };
 $('btnToggleAllowed').onclick=()=>{
-  if(S.selected?.kind==='chunk') {S.chunks[S.selected.index].allowed=!S.chunks[S.selected.index].allowed;renderInspector();draw();}
+  if(S.selected?.kind==='chunk') {remember();S.chunks[S.selected.index].allowed=!S.chunks[S.selected.index].allowed;renderInspector();draw();}
 };
 $('btnSim').onclick=simulate; $('btnSim2').onclick=simulate;
 
@@ -454,77 +517,62 @@ $('fileLevel').onchange=async e=>{
     const lv=JSON.parse(await f.text());
     const key='MarioForever/levels/'+f.name;
     S.levels.set(key,lv);
-    S.excluded.set(key,isExcluded(f.name,lv));
+    const reason=isExcluded(f.name,lv);
+    S.excluded.set(key,reason);
+    if (reason && S.library) S.library.excluded_sources=[...new Set([...(S.library.excluded_sources||[]),key])];
   }
   renderSources();
   if(!S.currentSource) selectSource([...S.levels.keys()][0]);
   log('载入 '+e.target.files.length+' 个关卡 JSON');
 };
+async function installLibrary(lib) {
+  for (const [k,v] of S.levels) if (v.partial) S.levels.delete(k);
+  S.currentSource=null; S.library=lib;
+  const sources=[...new Set(lib.chunks.map(c=>c.source))];
+  $('hdrStatus').textContent='块库: '+lib.chunks.length+' 块';
+  for (const key of sources) {
+    const chunks=lib.chunks.filter(c=>c.source===key);
+    if (!S.levels.has(key)) {
+      const level={size:[Math.max(...chunks.map(c=>c.bounds[2])),H]};
+      for (const k of ['actors','collisions','backdrops'])
+        level[k]=chunks.flatMap(c=>c.data[k].map(a=>({...a,pos:[a.pos[0]+c.bounds[0],...a.pos.slice(1)]})));
+      level.partial=true;
+      S.levels.set(key,level);
+    }
+    if (lib.excluded_sources?.includes(key) || /\/8_/.test(key)) S.excluded.set(key,'排除');
+  }
+  if (sources.length) selectSource(sources[0]);
+}
 $('fileChunks').onchange=async e=>{
-  const f=e.target.files[0]; if(!f)return;
-  S.library=JSON.parse(await f.text());
-  $('hdrStatus').textContent='块库: '+S.library.chunks.length+' 块';
-  if(!S.levels.size) {
-    // 从块库里的 source 名称构造占位关卡列表，便于审查标注
-    const srcs=[...new Set(S.library.chunks.map(c=>c.source))];
-    for(const s of srcs) { S.levels.set(s,{size:[Math.max(...S.library.chunks.filter(c=>c.source===s).map(c=>c.bounds[2])),H]}); }
-    renderSources(); selectSource(srcs[0]);
-  } else selectSource(S.currentSource);
-  log('载入块库 '+f.name+' ('+S.library.chunks.length+' 块)');
+  const f=e.target.files[0]; if(f) await installLibrary(JSON.parse(await f.text()));
 };
+const root='../../assets/data/MarioForever/';
+async function json(path) {
+  const res=await fetch(path);
+  if (!res.ok) throw Error(path+' HTTP '+res.status);
+  return res.json();
+}
 $('btn1_1').onclick=async()=>{
   try {
-    const root='../../../assets/data/MarioForever/';
-    const [lvRes,chRes,defRes]=await Promise.all([fetch(root+'levels/1_1.json'),fetch('chunks.json'),fetch(root+'editor.json')]);
-    if(!lvRes.ok||!chRes.ok) throw new Error('HTTP '+lvRes.status+'/'+chRes.status);
-    const lv=await lvRes.json(), lib=await chRes.json();
-    if(defRes.ok) S.defs=(await defRes.json()).defs||{};
-    S.library=lib;
     const key='MarioForever/levels/1_1.json';
-    S.levels.set(key,lv); S.excluded.set(key,'');
-    $('hdrStatus').textContent='块库: '+lib.chunks.length+' 块 | 1-1 已载入';
+    S.levels.set(key,await json(root+'levels/1_1.json'));
+    if (!S.library) await installLibrary(await json('chunks.json'));
     selectSource(key);
-    log('已直接打开 1-1：'+S.chunks.length+' 个块，宽 '+lv.size[0]+'px，高 480px');
-  } catch(err) {
-    log('直接打开 1-1 失败（请通过本地静态服务器打开，或手动选择文件）：'+err.message);
-  }
+  } catch(err) {log(err.message);}
 };
-$('fileTextures').onchange=async e=>{
-  S.textures=e.target.files;
-  const probe=[];
-  for (const f of e.target.files) if (/\.png$/i.test(f.name)) probe.push(f);
-  const sizes=await Promise.all(probe.map(f=>new Promise(res=>{
-    const img=new Image(); img.onload=()=>res([f.name,img.width,img.height]); img.onerror=()=>res(null); img.src=URL.createObjectURL(f);
-  })));
-  const map=new Map(sizes.filter(Boolean).map(([n,w,h])=>[n.replace(/\.png$/i,''),[w,h]]));
-  S.spriteSize=sprite=>map.get(sprite)||null;
-  log('贴图目录已关联 ('+e.target.files.length+' 个文件，测得 '+map.size+' 张 PNG 尺寸)'); draw();
-};
-if (S.defs && Object.keys(S.defs).length) {
-  // Async
-  void 0;
-}
+$('fileTextures').onchange=e=>S.atlas.directory(e.target.files);
 $('btnDemo').onclick=async()=>{
-  const res=await fetch('chunks.json');
-  if(!res.ok){log('无法读取 chunks.json，请手动选择块库文件');return;}
-  S.library=await res.json();
-  $('hdrStatus').textContent='块库: '+S.library.chunks.length+' 块';
-  const srcs=[...new Set(S.library.chunks.map(c=>c.source))];
-  for(const s of srcs) if(!S.levels.has(s)) S.levels.set(s,{size:[Math.max(...S.library.chunks.filter(c=>c.source===s).map(c=>c.bounds[2])),H]});
-  renderSources(); selectSource(srcs[0]);
-  log('示例块库已载入：'+S.library.chunks.length+' 块，'+srcs.length+' 个源关卡');
+  try { await installLibrary(await json('chunks.json')); } catch(err) {log(err.message);}
 };
 $('btnExport').onclick=()=>{
-  if(!S.library){log('请先载入块库');return;}
-  // 把当前编辑的块写回 library
-  const others=S.library.chunks.filter(c=>c.source!==S.currentSource);
-  S.library.chunks=[...others,...S.chunks];
-  S.library.stats={...S.library.stats,chunks:S.library.chunks.length};
-  const blob=new Blob([JSON.stringify(S.library,null,2)],{type:'application/json'});
-  const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download='chunks.json'; a.click();
-  log('已导出 chunks.json ('+S.library.chunks.length+' 块)');
+  commitSource();
+  if (S.library) download('chunks.json',S.library);
 };
 renderInspector();
+if (location.protocol!=='file:') {
+  json(root+'editor.json').then(e=>{S.defs=e.defs;draw();}).catch(e=>log(e.message));
+  $('btn1_1').click();
+}
 </script>
 </body>
 </html>

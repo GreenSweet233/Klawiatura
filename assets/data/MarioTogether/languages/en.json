@@ -214,6 +214,8 @@
     "bind.chat": "Chat",
     "bind.record_replay": "Record Replay",
 
+    "option.random_seed": "Random level / Seed",
+    "message.random_failed": "Unable to generate a level. Check random/library.json.",
     "option.singleplayer": "Singleplayer",
     "option.multiplayer": "Multiplayer",
     "option.replays": "Replays",

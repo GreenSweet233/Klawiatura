@@ -10,7 +10,8 @@ function textureRenderer(redraw) {
   function image(name) {
     if (!images.has(name)) {
       const img = new Image(), file = files.get(name+'.png');
-      const base = name.endsWith('/minix') ? '../../assets/data/MarioMinix/textures/' : root;
+      const base = name==='backgrounds/lake' ? '../../assets/data/MarioTogether/textures/' :
+        name.endsWith('/minix') ? '../../assets/data/MarioMinix/textures/' : root;
       img.src = file ? URL.createObjectURL(file) : base+name+'.png';
       images.set(name, img.decode().then(()=>img).finally(()=>{
         if (file) URL.revokeObjectURL(img.src);
@@ -42,9 +43,15 @@ function textureRenderer(redraw) {
     const [w,h] = obj.size || [s.w,s.h];
     const [fx,fy] = obj.flip || [];
     ctx.save();
+    ctx.globalAlpha*=(obj.colors?.[0]?.[3]??255)/255;
     ctx.translate(obj.pos[0]-s.offset[0]+(fx?w:0),obj.pos[1]-s.offset[1]+(fy?h:0));
     ctx.scale(fx?-1:1,fy?-1:1);
-    ctx.drawImage(s.img,s.x,s.y,s.sw,s.sh,0,0,w,h);
+    const tw=obj.tile?.[0]?s.w:w, th=obj.tile?.[1]?s.h:h;
+    if (tw>0 && th>0) {
+      ctx.beginPath(); ctx.rect(0,0,w,h); ctx.clip();
+      for (let y=0;y<h;y+=th) for (let x=0;x<w;x+=tw)
+        ctx.drawImage(s.img,s.x,s.y,s.sw,s.sh,x,y,tw,th);
+    }
     ctx.restore();
     return true;
   }

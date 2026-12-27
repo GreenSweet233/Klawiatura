@@ -51,12 +51,19 @@ const RandomLevel = (() => {
     const actors = data.actors.filter(a => safeActors.has(a.id) && !a.multiplayer &&
       a.pos[1] >= 0 && a.pos[1] < 480 && a.pos[0] >= 0 && a.pos[0] < width)
       .sort((a,b) => a.pos[0]-b.pos[0]);
+    // Reserve both sides of every join. Moving enemies can still enter
+    // later, but none may start on the seam.
+    if (actors.some(a=>[37,39,41,63,74,84].includes(a.id) &&
+        (a.pos[0]<32 || a.pos[0]>=width-32))) return;
     if (actors.length > 100 || (top.every(y=>y===416) && !actors.some(a=>a.id!==17))) return;
-    const backdrops = data.backdrops.filter(b => b.pos[1] < 480 && b.pos[2] < 100 &&
+    const layers = c.data.backdrops.filter(b=>b.pos[2]>=190 && b.pos[1]<480 && b.size)
+      .map(b=>({...b,pos:[0,...b.pos.slice(1)],size:[640,b.size[1]]}))
+      .sort((a,b)=>b.pos[2]-a.pos[2]);
+    const backdrops = data.backdrops.filter(b => b.pos[1] < 480 && b.pos[2] < 190 &&
       !b.sprite?.startsWith('markers/goal'));
     const margin = n => c.extra_policy === 'blank_only' ? 0 :
       Math.floor(Math.min(640, c.extra_width_max ?? 640, Math.max(0,n || 0))/32);
-    return {id:c.id, width, weight:Math.min(10000, Math.max(1, Math.trunc(c.weight || 1))),
+    return {id:c.id, source:c.source, layers, width, weight:Math.min(10000, Math.max(1, Math.trunc(c.weight || 1))),
       left:margin(c.extra_width_left), right:margin(c.extra_width_right),
       actors, backdrops, collisions:data.collisions};
   }
@@ -76,7 +83,7 @@ const RandomLevel = (() => {
         const inside = a => a.pos[0]>=l && a.pos[0]<r;
         const data = {
           actors:c.data.actors.filter(inside).map(a=>shift(a,l)),
-          backdrops:c.data.backdrops.filter(inside).map(b=>shift(b,l)),
+          backdrops:c.data.backdrops.filter(b=>b.pos[2]>=190 || inside(b)).map(b=>shift(b,l)),
           collisions:[],
         };
         for (const g of c.data.collisions) {
@@ -104,7 +111,7 @@ const RandomLevel = (() => {
       {id:10,pos:[321,384],scale:[524288,65536]});
     end.backdrops.push({sprite:'markers/goal',pos:[192,128,23]},
       {sprite:'markers/goal/mark',pos:[32,384,23]});
-    return {version:1, start, end, spacer:floor(32), pool};
+    return {version:2, start, end, spacer:floor(32), pool};
   }
 
   function rng(seed) {
@@ -131,11 +138,13 @@ const RandomLevel = (() => {
     return {hash,next,below};
   }
 
-  function generate(lib, seed) {
+  function generate(lib, seed, width=0) {
+    if (width!==0 && (!Number.isInteger(width) || width<1600 || width>12800))
+      throw Error('总宽度应为 1600–12800 的整数，或选自动');
     const {below,hash} = rng(seed), pool = lib.pool.slice();
-    const n = Math.min(pool.length,3+below(3));
+    const n = width ? pool.length : Math.min(pool.length,3+below(3));
     const level = {label:'@RND', tracks:[{track:'smw/overworld'}], actors:[], collisions:[],
-      backdrops:[], segments:[], seed:seed || 'default', seed32:hash};
+      backdrops:[], regions:[], segments:[], seed:seed || 'default', seed32:hash};
     let x = 0, right = 0;
     function append(c) {
       for (const key of types) for (const item of c[key])
@@ -144,20 +153,34 @@ const RandomLevel = (() => {
     }
     append(lib.start);
     for (let i=0;i<n;++i) {
-      let r = below(pool.reduce((sum,c)=>sum+c.weight,0));
-      const [c] = pool.splice(pool.findIndex(c=>(r-=c.weight)<0),1);
-      const cap = Math.min(right,c.left);
+      const budget = width ? Math.ceil(width/32)*32 - lib.end.width - x : Infinity;
+      const fits = pool.filter(c=>c.width<=budget);
+      if (!fits.length) break;
+      // Prefer exact fits, then leave enough room for another segment.
+      const exact = fits.filter(c=>c.width===budget);
+      const roomy = fits.filter(c=>budget-c.width>=384);
+      const choices = exact.length ? exact : roomy.length ? roomy : fits;
+      let r = below(choices.reduce((sum,c)=>sum+c.weight,0));
+      const c = choices.find(c=>(r-=c.weight)<0);
+      pool.splice(pool.indexOf(c),1);
+      const cap = Math.min(right,c.left,(budget-c.width)/32);
       if (cap) for (let j=below(cap+1);j>0;--j) append(lib.spacer);
+      level.regions.push({x,width:c.width,source:c.source,layers:c.layers});
       level.segments.push(c.id);
       append(c);
       right = c.right;
     }
+    if (!level.segments.length) throw Error('没有可用于该宽度的地形块');
+    if (width && width-lib.end.width-x>2048) throw Error('候选不足，请缩短关卡或增加可用块');
+    while (width && x+lib.end.width<width) append(lib.spacer);
     append(lib.end);
+    if (width) x=width;
+    if (level.collisions.length>255 || level.actors.length>800 || level.backdrops.length>8000)
+      throw Error('超出引擎容量，请缩短关卡');
     level.size = [x,480];
     level.bounds = [0,0,x,480];
     level.time = Math.max(180,Math.min(600,Math.round(x/20)));
-    level.backdrops.push({pos:[0,0,200],size:level.size,colors:[[59,123,163,255],[59,123,163,255],
-      [242,253,252,255],[242,253,252,255]]});
+
     return level;
   }
   return {compile,generate,rng,candidate};

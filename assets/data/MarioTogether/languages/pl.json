@@ -2,6 +2,8 @@
     "language.en": "Angielski",
     "language.pl": "Polski",
 
+    "option.random_width": "Długość",
+    "option.random_auto": "Auto",
     "option.random_seed": "Losowy poziom / Ziarno",
     "message.random_failed": "Nie udało się utworzyć poziomu. Sprawdź random/library.json.",
 

@@ -38,9 +38,20 @@ static void cmd_data() {
     data_path = next_arg();
 }
 
+static const char *random_seed = NULL, *random_library = NULL, *random_dump = NULL;
+
+static void cmd_seed() { random_seed = next_arg(); }
+static void cmd_library() { random_library = next_arg(); }
+static void cmd_dump() { random_dump = next_arg(); }
+
+MAKE_FLAG(random_mode);
 MAKE_FLAG(force_shader);
 
 CmdArg CMDLINE[] = {
+    {"-r", "-random", CMD_OPT(random_mode)},
+    {"-seed", "-random_seed", cmd_seed},
+    {"-chunks", "-chunk_library", cmd_library},
+    {"-dump_random", NULL, cmd_dump},
     {"-d", "-data",         cmd_data             },
     {"-s", "-force_shader", CMD_OPT(force_shader)},
     {NULL, NULL,            NULL                 },
@@ -91,6 +102,15 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
     levels_init();
     chat_init();
     net_init();
+
+    char rolled[16];
+    if (random_mode && !random_seed) {
+        SDL_snprintf(rolled, sizeof(rolled), "%u", SDL_rand_bits());
+        random_seed = rolled;
+        INFO("Random level seed: %s", random_seed);
+    }
+    if ((random_mode || random_seed || random_dump) && !play_random_level(random_seed, random_library, random_dump))
+        return SDL_APP_FAILURE;
 
     return SDL_APP_CONTINUE;
 }
@@ -156,6 +176,7 @@ void SDL_AppQuit(void* appstate, SDL_AppResult result) {
     net_teardown();
     chat_teardown();
     interface_teardown();
+    free_random_level();
     levels_teardown();
     worlds_teardown();
     discord_teardown();

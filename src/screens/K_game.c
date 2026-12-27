@@ -10,7 +10,8 @@ static void start(const void* secret, size_t secret_size) {
     load_ui(UI_PAUSE);
 
     start_game((GameContext*)secret);
-    start_replay();
+    if (!playing_random_level())
+        start_replay();
 }
 
 static void tick() {

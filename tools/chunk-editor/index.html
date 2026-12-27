@@ -29,6 +29,10 @@
   #toolbar { padding:6px 10px; background:var(--panel); border-bottom:1px solid var(--line); display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
   #chipStatus { color:var(--dim); font-size:12px; }
   #preview {border:1px solid var(--line);border-radius:8px;}
+  #preview {width:680px;}
+  #result {width:100%;display:block;max-height:58vh;object-fit:contain;}
+  #position {width:100%;accent-color:var(--accent);}
+  #where {display:block;color:var(--accent);margin:6px 0;}
   #route {padding:8px 0;color:var(--accent);}
   #scrollWrap { flex:1; overflow:auto; position:relative; }
   #stage { width:max-content; position:relative; margin:16px; box-shadow:0 0 0 1px var(--line); user-select:none; }
@@ -94,15 +98,24 @@
     </div>
     <h2 style="margin-top:14px">种子预览</h2>
     <div class="row"><label>随机种子</label><input id="seed" type="text" value="20261226"></div>
+    <div class="row"><label for="target">总宽度 (px)</label>
+      <input type="number" id="target" list="lengths" min="1600" max="12800" placeholder="自动" style="width:120px">
+      <datalist id="lengths"><option value="1920"><option value="3200"><option value="6400"><option value="9600"><option value="12800"></datalist>
+    </div>
+    <div class="hint">留空自动，或输入 1600–12800。左右拖动预览滑块检查背景和接缝。</div>
     <div class="actions"><button id="roll">换种子</button><button id="btnSim2">生成预览</button></div>
     <div id="simOut" class="hint"></div>
   </aside>
 </div>
 <dialog id="preview" style="max-width:90vw;background:#14191f;color:white">
   <button onclick="this.parentElement.close()">返回编辑</button>
+  <button id="saveFrame">保存当前画面 PNG</button>
   <button id="saveLevel">下载关卡 JSON</button>
   <div id="route"></div>
-  <div style="overflow:auto"><canvas id="result"></canvas></div>
+  <canvas id="result"></canvas>
+  <input aria-label="玩家横坐标" type="range" id="position" min="0" value="84">
+  <button id="prev">上一处接缝</button> <button id="next">下一处接缝</button>
+  <output id="where"></output>
 </dialog>
 <script src="random.js"></script>
 <script src="textures.js"></script>
@@ -215,32 +228,65 @@ function draw() {
   paintLevel($('cv'),S.levels.get(S.currentSource),S.zoom,true);
   if ($('preview').open) paintLevel($('result'),S.preview,1,false);
 }
+function paintSky(ctx,layers) {
+  for (const b of layers) {
+    if (!b.size || b.pos[2]<190 || b.pos[1]>=480) continue;
+    const [x,y]=b.pos, [w,h]=b.size;
+    if (b.sprite) {
+      ctx.save();
+      S.atlas.paint(ctx,b.sprite,b);
+      ctx.restore();
+    } else if (b.colors) {
+      const horizontal=b.colors[0].some((v,i)=>v!==b.colors[1][i]);
+      const gradient=horizontal?ctx.createLinearGradient(x,0,x+w,0):ctx.createLinearGradient(0,y,0,y+h);
+      for (const i of [0,1]) {
+        const [r,g,blue,a]=b.colors[horizontal?i:i*2];
+        gradient.addColorStop(i,'rgba('+[r,g,blue,a/255].join(',')+')');
+      }
+      ctx.fillStyle=gradient;
+      ctx.fillRect(x,y,w,h);
+    }
+  }
+}
+function viewRegion(ctx,lv) {
+  const x=+$('position').value, regions=lv.regions;
+  let i=0;
+  while (i+1<regions.length && x>=regions[i+1].x+96) ++i;
+  const a=regions[i], b=regions[i+1];
+  const name=r=>r.source.split('/').pop().replace(/\.json$/,'');
+  let text=name(a);
+  paintSky(ctx,a.layers);
+  if (b && x>b.x-96) {
+    const t=(x-b.x+96)/192, mix=t*t*(3-2*t);
+    const stage=document.createElement('canvas');
+    stage.width=640; stage.height=480;
+    paintSky(stage.getContext('2d'),b.layers);
+    ctx.globalAlpha=mix; ctx.drawImage(stage,0,0); ctx.globalAlpha=1;
+    text+=' → '+name(b)+' · '+Math.round(mix*100)+'%';
+  }
+  $('where').textContent='X = '+x+' px · '+text;
+  ctx.translate(-Math.min(lv.size[0]-640,Math.max(0,x-320)),0);
+}
+$('position').oninput=()=>paintLevel($('result'),S.preview,1,false);
+for (const direction of [-1,1]) $(direction<0?'prev':'next').onclick=()=>{
+  const stops=[0,...S.preview.regions.map(r=>r.x),S.preview.size[0]];
+  const x=+$('position').value;
+  $('position').value=(direction<0?stops.reverse():stops).find(v=>(v-x)*direction>0)??x;
+  $('position').oninput();
+};
 function paintLevel(cv,lv,z,editing) {
   const w = lv?.size?.[0] || 3200;
   const ctx = cv.getContext('2d');
-  cv.width = Math.ceil(w*z); cv.height = Math.ceil(H*z);
+  cv.width = editing ? Math.ceil(w*z) : 640; cv.height = Math.ceil(H*z);
   ctx.save(); ctx.scale(z,z); ctx.imageSmoothingEnabled=false;
   ctx.fillStyle='#0d1015'; ctx.fillRect(0,0,w,H);
   // draw collision cells (ground) as solid blocks
   if (lv) {
-    // full-level backdrop bands (depth 190/200 with size) first
-    for (const b of lv.backdrops||[]) {
-      const p=b.pos||[0,0,0];
-      if (!b.size || (p[2]!==190 && p[2]!==200)) continue;
-      const bx=Math.max(0,p[0]), by=Math.max(0,p[1]);
-      const bw=Math.min(w,p[0]+b.size[0])-bx, bh=Math.min(H,p[1]+b.size[1])-by;
-      if (bw<=0||bh<=0) continue;
-      if (b.colors) {
-        const gradient=ctx.createLinearGradient(0,by,0,by+bh);
-        gradient.addColorStop(0,'rgb('+b.colors[0].slice(0,3)+')');
-        gradient.addColorStop(1,'rgb('+b.colors.at(-1).slice(0,3)+')');
-        ctx.fillStyle=gradient;
-        ctx.fillRect(bx,by,bw,bh);
-      } else if (b.sprite) S.atlas.paint(ctx,b.sprite,b);
-    }
+    if (editing) paintSky(ctx,[...(lv.backdrops||[])].sort((a,b)=>b.pos[2]-a.pos[2]));
+    else viewRegion(ctx,lv);
     for (const b of [...(lv.backdrops||[])].sort((a,b)=>b.pos[2]-a.pos[2])) {
       const p=b.pos;
-      if (p[2]>=100 || p[1]>=H || p[0]>=w) continue;
+      if (p[2]>=190 || p[1]>=H || p[0]>=w) continue;
       if (!S.atlas.paint(ctx,b.sprite || S.defs[b.def]?.sprite,b)) {
         ctx.fillStyle='#5b6f8a';
         ctx.fillRect(p[0],p[1],b.size?.[0]||32,b.size?.[1]||32);
@@ -469,12 +515,20 @@ function simulate() {
   try {
     commitSource();
     const lib=RandomLevel.compile(S.library);
-    S.preview=RandomLevel.generate(lib,$('seed').value);
+    S.preview=RandomLevel.generate(lib,$('seed').value,+$('target').value);
+    $('position').max=S.preview.size[0];
+    $('position').value=84;
     $('route').textContent=$('simOut').textContent=S.preview.seed+' · '+lib.pool.length+' 个候选 · '+S.preview.size[0]+'px · '+S.preview.segments.join(' → ');
     $('preview').showModal(); draw();
   } catch(err) { log('预览失败：'+err.message); }
 }
 $('roll').onclick=()=>{ $('seed').value=crypto.getRandomValues(new Uint32Array(1))[0]; simulate(); };
+$('saveFrame').onclick=()=>{
+  const a=document.createElement('a');
+  a.href=$('result').toDataURL('image/png');
+  a.download='preview-'+S.preview.seed32+'-'+$('position').value+'.png';
+  a.click();
+};
 $('saveLevel').onclick=()=>download('random-level.json',S.preview);
 $('runtime').onclick=()=>{
   try {commitSource();download('library.json',RandomLevel.compile(S.library));}

@@ -5,6 +5,7 @@
 #include "K_cmd.h"
 #include "K_config.h"
 #include "K_input.h"
+#include "K_random_mode.h"
 #include "K_levels.h"
 #include "K_replay.h"
 #include "K_string.h"
@@ -55,21 +56,6 @@ typedef struct {
 
     const char *filename, *name, *version;
 } ReplayInfo;
-
-static char random_seed[65];
-static void cycle_random_seed(Sint8 cycle) {
-    (void)cycle;
-    SDL_snprintf(random_seed, sizeof(random_seed), "%u", SDL_rand_bits());
-}
-
-static void submit_random_seed(Bool confirmed) {
-    if (confirmed && !play_random_level(random_seed, NULL, NULL))
-        boot_to_menu(LFMT("message.random_failed"));
-}
-
-static void input_random_seed() {
-    start_typing(random_seed, sizeof(random_seed), submit_random_seed);
-}
 
 static const char* credits[9][2] = {
     {"menu.credits.mario_forever",  "menu.credits.mario_forever.text" },
@@ -180,6 +166,7 @@ static Catalog CATALOG = {
         [MEN_SINGLEPLAYER] = {
             {.name = "option.world", .cycle = world_cycle, .callback = world_option},
             {.name = "option.random_seed", .cycle = cycle_random_seed, .callback = input_random_seed},
+            {.name = "option.random_width", .cycle = cycle_random_width, .callback = input_random_width},
         },
 
         [MEN_SINGLEPLAYER_CHARACTER] = {
@@ -461,16 +448,7 @@ static Bool draw_singleplayer_menu() {
         batch_pos(B_F3_XY(HALF_SCREEN_WIDTH, 0.f));
         batch_color(B_U4(0, 0, 0, 128));
         batch_rectangle(NULL, B_F2(HALF_SCREEN_WIDTH, SCREEN_HEIGHT));
-
-        const Bool selected = CATALOG.menus[MEN_SINGLEPLAYER].option == 1;
-        batch_pos(B_F3_XY(sx, SCREEN_HEIGHT - 78.f));
-        batch_color(selected ? B_U4_WHITE : B_U4_GRAY);
-        batch_align(B_ALIGN_CENTER);
-        batch_string("footer", 16.f, fmt("%s%s", selected ? "> " : "", LFMT("option.random_seed")));
-        batch_pos(B_F3_XY(sx, SCREEN_HEIGHT - 55.f));
-        batch_align(B_ALIGN_CENTER);
-        batch_string_wrap("footer", 16.f, fmt("%s%s", *random_seed ? random_seed : "default",
-            typing_what() == random_seed ? caret(TRUE) : ""), HALF_SCREEN_WIDTH - 24.f);
+        draw_random_options(sx, CATALOG.menus[MEN_SINGLEPLAYER].option);
     } else {
         batch_color(B_U4_ALPHA(128.f + (SDL_cos(screenticks() * 0.111f) * 128.f)));
 

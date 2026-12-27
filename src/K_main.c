@@ -26,6 +26,7 @@
 #include "K_config.h"
 #include "K_discord.h"
 #include "K_input.h"
+#include "K_random_mode.h"
 #include "K_interface.h"
 #include "K_levels.h"
 #include "K_net.h"
@@ -40,6 +41,8 @@ static void cmd_data() {
 
 static const char *random_seed = NULL, *random_library = NULL, *random_dump = NULL;
 
+static const char* random_width = NULL;
+static void cmd_width() { random_width = next_arg(); }
 static void cmd_seed() { random_seed = next_arg(); }
 static void cmd_library() { random_library = next_arg(); }
 static void cmd_dump() { random_dump = next_arg(); }
@@ -49,6 +52,7 @@ MAKE_FLAG(force_shader);
 
 CmdArg CMDLINE[] = {
     {"-r", "-random", CMD_OPT(random_mode)},
+    {"-width", "-random_width", cmd_width},
     {"-seed", "-random_seed", cmd_seed},
     {"-chunks", "-chunk_library", cmd_library},
     {"-dump_random", NULL, cmd_dump},
@@ -109,7 +113,14 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
         random_seed = rolled;
         INFO("Random level seed: %s", random_seed);
     }
-    if ((random_mode || random_seed || random_dump) && !play_random_level(random_seed, random_library, random_dump))
+    char* end = NULL;
+    long width = random_width ? SDL_strtol(random_width, &end, 10) : 0;
+    if (random_width && (*end || width < 1600 || width > 12800)) {
+        WTF("Expected -width between 1600 and 12800 pixels");
+        return SDL_APP_FAILURE;
+    }
+    if ((random_mode || random_seed || random_dump || random_width)
+        && !play_random_level(random_seed, (int)width, random_library, random_dump))
         return SDL_APP_FAILURE;
 
     return SDL_APP_CONTINUE;

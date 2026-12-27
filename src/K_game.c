@@ -7,7 +7,7 @@
 #include "K_levels.h"
 #include "K_net.h"
 #include "K_replay.h"
-#include "K_random.h"
+#include "K_random_mode.h"
 #include "K_string.h"
 #include "K_tick.h"
 #include "K_video.h"
@@ -522,67 +522,12 @@ GameContext init_game_context(const WorldContext* wctx, TinyHash level) {
     return gctx;
 }
 
-// Keep the same document across deaths. Never register this key in the
-// filesystem catalog, where it could be selected by a peer or a replay.
-static yyjson_doc* random_level = NULL;
-
-static Bool is_random_key(TinyHash key) {
-    return random_level && key == S_HashStr("@random") && !is_connected() && get_replay_state() != RPS_PLAYING;
-}
-
-Bool playing_random_level() {
-    return is_random_key(game_context.level);
-}
-
-void free_random_level() {
-    yyjson_doc_free(random_level);
-    random_level = NULL;
-}
-
-Bool play_random_level(const char* seed, const char* library_path, const char* dump_path) {
-    if (is_connected() || get_replay_state() != RPS_NONE)
-        return FALSE;
-
-    yyjson_doc* library = NULL;
-    if (library_path) {
-        size_t size = 0;
-        char* buffer = SDL_LoadFile(library_path, &size);
-        if (buffer)
-            library = read_json(buffer, size, NULL);
-        SDL_free(buffer);
-    } else {
-        library = load_data_json("random/library.json");
-    }
-    yyjson_doc* level = generate_random_level(library, seed);
-    yyjson_doc_free(library);
-    if (!level) {
-        WTF("Failed to generate level from %s", library_path ? library_path : "random/library.json");
-        return FALSE;
-    }
-    if (dump_path) {
-        size_t size = 0;
-        char* buffer = yyjson_write_opts(level, 0, &level->alc, &size, NULL);
-        if (!buffer || !SDL_SaveFile(dump_path, buffer, size))
-            WARN("Failed to write generated level to %s", dump_path);
-        SDL_free(buffer);
-    }
-
-    free_random_level();
-    random_level = level;
-    WorldContext world = init_world_context(NULL);
-    start_world(&world);
-    GameContext ctx = init_game_context(&world, S_HashStr("@random"));
-    ctx.seed = yyjson_get_uint(yyjson_obj_get(yyjson_doc_get_root(level), "seed32"));
-    jump_to_game(&ctx, TRUE);
-    return TRUE;
-}
-
 void jump_to_game(const GameContext* ctx, Bool as_host) {
     if (ctx == NULL || (as_host && !is_host()) || (!as_host && !is_leader()))
         return;
 
     const Level* level = get_level_key(ctx->level);
-    if (level == NULL && !is_random_key(ctx->level)) {
+    if (level == NULL && !random_document(ctx->level)) {
         if (get_screen() != SCR_MENU) {
             bail_from_game();
             set_screen(SCR_MENU, NULL, 0);
@@ -641,11 +586,15 @@ static void start_game_state() {
 
 static void load_level(TinyHash key) {
     static const Level generated = {.name = "@random"};
-    const Level* level = is_random_key(key) ? &generated : get_level_key(key);
+    yyjson_doc* json = random_document(key);
+    const Level* level = json ? &generated : get_level_key(key);
     EXPECT(level, "Invalid level key %" SDL_PRIu64, key);
 
     const char* error = NULL;
-    yyjson_doc* json = (level == &generated) ? random_level : load_level_json(level->name, &error);
+    if (json)
+        prepare_random_backgrounds();
+    else
+        json = load_level_json(level->name, &error);
     EXPECT(json, "Failed to load level \"%s\": %s", level->name, error);
 
     yyjson_val* root = yyjson_doc_get_root(json);
@@ -833,7 +782,7 @@ static void load_level(TinyHash key) {
         ACTOR_CALL(actor, load_special);
     }
 
-    if (json != random_level)
+    if (level != &generated)
         yyjson_doc_free(json);
 }
 
@@ -1330,6 +1279,7 @@ static void tick_game_state(GameInput inputs[MAX_PLAYERS]) {
 void nuke_game() {
     nuke_game_state();
     nuke_audio_state();
+    clear_random_backgrounds();
     nuke_video_state();
     gekko_destroy(&game_session);
     game_session = NULL;
@@ -1872,6 +1822,10 @@ static void draw_game_state() {
         camera->pos.y = get_interp(hazard).y + F_HALF_SCREEN_HEIGHT;
 
     const Sint32 cx = Fx2Int(camera->pos.x), cy = Fx2Int(camera->pos.y);
+    if (playing_random_level()) {
+        const GamePlayer* viewer = get_player(view_player);
+        draw_random_background(viewer ? Fx2Int(viewer->pos.x) : cx);
+    }
     glm_look((vec3){(float)(cx - HALF_SCREEN_WIDTH), (float)(cy - HALF_SCREEN_HEIGHT), 0.f}, GLM_ZUP, GLM_YUP, view);
     set_view_matrix(view);
     apply_matrices();

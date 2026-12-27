@@ -538,9 +538,6 @@ typedef struct {
 } LevelInfo;
 
 void game_init();
-Bool play_random_level(const char* seed, const char* library_path, const char* dump_path);
-Bool playing_random_level();
-void free_random_level();
 
 Uint32 get_game_hash();
 void recalculate_game_hash();
